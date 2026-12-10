@@ -20,13 +20,12 @@ và một lời gọi hỏng làm cả case rơi về fallback (vì `solve_case`
 Sau khi chạy: dự đoán nào sai, sai vì cơ chế gì?
 
 - `fault=0`: đúng (0 retry, 0 fallback, `server_calls = requests = 416`).
-- `fault=0.05`: đúng gần như tuyệt đối: dự đoán ≈ 22 retry, đo được 22 retry; dự đoán 0 fallback,
-  đo được 0. Mức này là trung bình 0,053 retry cho mỗi lời gọi logic.
+- `fault=0.05`: khớp: dự đoán ≈ 22 retry, đo được 22 retry; dự đoán 0 fallback, đo được 0. Mức này là trung bình 0,053 retry cho mỗi lời gọi logic.
 - `fault=0.2`: retry đo được 90, thấp hơn dự đoán ≈ 100 khoảng 10 % nhưng vẫn trong khoảng
   80–120. 90/416 = 0,216 retry mỗi lời gọi so với kỳ vọng 0,24: chênh lệch này là dao động ngẫu
   nhiên của lỗi tiêm (độ lệch chuẩn của số retry ở 416 lời gọi vào khoảng ±10). Fallback đo được 2,
   dự đoán ≈ 3,3: cũng nằm trong khoảng 1–6 đã ghi.
-- Chỗ sai rõ nhất: tôi dự đoán `requests` ở `fault=0.2` sẽ nhỏ hơn 416, nhưng đo được đúng 416. Lý
+- Chỗ sai: tôi dự đoán `requests` ở `fault=0.2` sẽ nhỏ hơn 416, nhưng đo được đúng 416. Lý
   do: cả 2 lời gọi hỏng hẳn đều là `get_policy`, mà trong luồng của tôi policy-agent là agent gọi
   tool **cuối cùng** của case. Khi nó hỏng thì case không còn lời gọi nào phía sau để bị bỏ, nên số
   lời gọi logic không giảm. Nếu lời gọi hỏng là `get_order` (lời gọi đầu tiên) thì case đó sẽ mất
@@ -189,4 +188,28 @@ Bài là **mô phỏng**. Với mỗi phần, nêu một hệ quả cụ thể c
 
 ## 6. Bonus (nếu làm)
 
-Chưa làm.
+Cả hai bài, code trong `advanced/` (cách chạy: [advanced/README.md](../../advanced/README.md)).
+Test: `pytest -q advanced/tests` → 8 passed (4 MCP Apps, 4 AG-UI); cùng với `tests/` là 73 passed.
+
+**Bài 1 · MCP Apps (`advanced/case_review.py`, `review.html`, `review_host.py`).** Server
+`case-review` chỉ đọc `outputs/` và `traces/`. Test in-process (`mcp.Client`) kiểm: `review_case` có
+`_meta.ui.resourceUri`, `flag_case` có `visibility=["app"]`; resource trả MIME
+`text/html;profile=mcp-app`; một ref trong output không có `tool_result_consumed` (hoặc chỉ có ở case
+khác) được báo trong `unlinked_refs`; `../secrets`, `..\secrets` bị từ chối; gọi `flag_case` hai lần
+cùng `(case_id, reason_code)` chỉ tạo 1 dòng và `outputs/` không đổi. Demo trên host tối giản: duyệt
+3 case (007, 021, 094), đánh dấu 1 case (021, `LOW_CONFIDENCE`) qua `tools/call` từ iframe.
+
+![MCP Apps review case 094](../../advanced/screenshots/mcp-apps-review.jpg)
+
+![Đánh dấu case 021](../../advanced/screenshots/mcp-apps-flag.png)
+
+**Bài 2 · AG-UI (`advanced/agui_app.py`, `agui.html`).** Backend chạy chính `solve_case`; mỗi lần thử
+tới MCP server là một chuỗi `TOOL_CALL_*`, mỗi `task_assigned`/`handoff` là `STEP_*`, mỗi trace event
+là `STATE_DELTA`. Test kiểm: `RUN_STARTED` đầu, đúng một `RUN_FINISHED`/`RUN_ERROR` cuối, mỗi
+`toolCallId` đủ 4 event, `STEP_*` khớp tên; replay snapshot + delta cho `status="done"`, đúng
+`case_id` và đủ 5 loại event bắt buộc; câu hỏi tiếp trong cùng `threadId` trả "56.47" từ output
+(thread khác không có output); solver ném `NotImplementedError` thì kết thúc bằng `RUN_ERROR`. Demo
+với `day24 mock-server --fault-rate 0.05`: case 014 có 2 lần `get_order_items` lỗi 503, được retry
+và vẫn hoàn tất (`refund_pending`, 7 tool call cho 5 lời gọi logic).
+
+![AG-UI timeline và chat](../../advanced/screenshots/agui-timeline-chat.jpg)

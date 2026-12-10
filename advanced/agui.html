@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Day 24 · AG-UI timeline</title>
+<style>
+  body { font: 13px/1.45 system-ui, sans-serif; margin: 0; color: #1d2433; background: #f4f6fa; }
+  header { background: #1a3355; color: #fff; padding: 8px 14px; font-weight: 600; }
+  main { display: grid; grid-template-columns: 3fr 2fr; gap: 12px; padding: 12px; }
+  section { background: #fff; border: 1px solid #dde2ea; border-radius: 6px; padding: 10px; min-height: 300px; }
+  h2 { font-size: 14px; margin: 0 0 6px; }
+  .bar { display: flex; gap: 6px; margin-bottom: 8px; }
+  input { flex: 1; padding: 5px; }
+  .badge { display: inline-block; padding: 1px 7px; border-radius: 9px; background: #e8f0fe; margin: 0 4px 4px 0; }
+  .err { background: #fdecea; color: #8a1c1c; }
+  .ok { background: #e6f4ea; color: #1e5e2f; }
+  table { border-collapse: collapse; width: 100%; }
+  td { padding: 2px 5px; border-bottom: 1px solid #eef0f4; vertical-align: top; }
+  .msg { margin: 4px 0; padding: 6px 8px; border-radius: 6px; }
+  .user { background: #e8f0fe; text-align: right; }
+  .assistant { background: #f1f3f5; }
+</style>
+</head>
+<body>
+<header>Day 24 · AG-UI · timeline điều tra và chat</header>
+<main>
+  <section>
+    <h2>Timeline</h2>
+    <div class="bar"><input id="caseId" value="L3A_MOCK_021" aria-label="case_id"><button id="run">Điều tra</button></div>
+    <div id="status"></div>
+    <h2>Tool call (mỗi lần gọi MCP server)</h2>
+    <div id="tools"></div>
+    <h2>Trace</h2>
+    <table id="timeline"></table>
+  </section>
+  <section>
+    <h2>Chat</h2>
+    <div id="chat"></div>
+    <div class="bar"><input id="q" placeholder="hoàn bao nhiêu? ai chịu trách nhiệm? bằng chứng nào?" aria-label="câu hỏi"><button id="ask">Hỏi</button></div>
+  </section>
+</main>
+<script>
+"use strict";
+const threadId = "thread_" + Math.random().toString(16).slice(2);
+let state = {}, calls = {};
+const $ = (id) => document.getElementById(id);
+
+function pointer(path) { return path.split("/").slice(1).map((p) => p.replace(/~1/g, "/").replace(/~0/g, "~")); }
+function applyPatch(doc, ops) {  // minimal JSON Patch: add / replace / remove
+  for (const op of ops) {
+    const keys = pointer(op.path), last = keys.pop();
+    let target = doc;
+    for (const k of keys) target = target[k];
+    if (op.op === "remove") Array.isArray(target) ? target.splice(+last, 1) : delete target[last];
+    else if (Array.isArray(target) && last === "-") target.push(op.value);
+    else if (Array.isArray(target) && op.op === "add") target.splice(+last, 0, op.value);
+    else target[last] = op.value;
+  }
+  return doc;
+}
+
+function addMessage(role, text) {
+  const div = document.createElement("div");
+  div.className = "msg " + role;
+  div.textContent = text;
+  $("chat").appendChild(div);
+  return div;
+}
+
+function renderTools() {
+  const box = $("tools");
+  box.replaceChildren();
+  for (const c of Object.values(calls)) {
+    const span = document.createElement("span");
+    const result = c.result ? JSON.parse(c.result) : null;
+    span.className = "badge " + (result?.error ? "err" : result ? "ok" : "");
+    span.textContent = c.name + (result?.error ? " ✗ 503 → retry" : result ? " ✓" : " …");
+    box.appendChild(span);
+  }
+}
+
+function renderState() {
+  $("status").textContent = state.case_id ? `${state.case_id} · ${state.status}` +
+    (state.output ? ` · ${state.output.assessment.primary_issue} · hoàn ${state.output.financial_resolution.recommended_refund_brl} BRL` : "") : "";
+  const table = $("timeline");
+  table.replaceChildren();
+  for (const e of state.timeline || []) {
+    const tr = document.createElement("tr");
+    for (const v of [e.actor, e.event_type, e.target || e.tool_name || "", e.decision_code || ""]) {
+      const td = document.createElement("td"); td.textContent = v; tr.appendChild(td);
+    }
+    table.appendChild(tr);
+  }
+}
+
+async function send(text) {
+  addMessage("user", text);
+  const body = { threadId, runId: "run_" + Date.now(), state: {}, tools: [], context: [], forwardedProps: {},
+                 messages: [{ id: "m" + Date.now(), role: "user", content: text }] };
+  const response = await fetch("/agent", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let buffer = "", bubble = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut;
+    while ((cut = buffer.indexOf("\n\n")) >= 0) {
+      const chunk = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+      const data = chunk.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+      if (!data) continue;
+      const ev = JSON.parse(data);
+      switch (ev.type) {
+        case "STATE_SNAPSHOT": state = ev.snapshot; calls = {}; renderTools(); renderState(); break;
+        case "STATE_DELTA": state = applyPatch(state, ev.delta); renderState(); break;
+        case "TOOL_CALL_START": calls[ev.toolCallId] = { name: ev.toolCallName }; renderTools(); break;
+        case "TOOL_CALL_RESULT": calls[ev.toolCallId].result = ev.content; renderTools(); break;
+        case "TEXT_MESSAGE_START": bubble = addMessage("assistant", ""); break;
+        case "TEXT_MESSAGE_CONTENT": bubble.textContent += ev.delta; break;
+        case "RUN_ERROR": addMessage("assistant", "Lỗi: " + ev.message); break;
+      }
+    }
+  }
+}
+
+$("run").onclick = () => send($("caseId").value.trim());
+$("ask").onclick = () => { const q = $("q").value.trim(); if (q) { $("q").value = ""; send(q); } };
+const params = new URLSearchParams(location.search);  // ?case=...&ask=...&ask=... for demos
+(async () => {
+  if (params.get("case")) { $("caseId").value = params.get("case"); await send(params.get("case")); }
+  for (const q of params.getAll("ask")) await send(q);
+})();
+</script>
+</body>
+</html>

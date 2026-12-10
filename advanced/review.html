@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Case review</title>
+<style>
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 0; padding: 12px; color: #1d2433; }
+  h1 { font-size: 16px; margin: 0 0 8px; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #e8f0fe; margin-right: 6px; }
+  .warn { background: #fdecea; color: #8a1c1c; }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0 12px; }
+  th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid #e3e6ec; vertical-align: top; }
+  th { font-weight: 600; color: #555; }
+  code { font-size: 12px; }
+  .row { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+  #status { color: #555; }
+</style>
+</head>
+<body>
+<h1 id="title">Đang chờ kết quả tool…</h1>
+<div id="summary"></div>
+<h2 style="font-size:14px">Hoàn tiền</h2>
+<table id="refund"><thead><tr><th>reason_code</th><th>BRL</th><th>entity_id</th></tr></thead><tbody></tbody></table>
+<h2 style="font-size:14px">Evidence → agent đã dùng</h2>
+<table id="evidence"><thead><tr><th>evidence_ref</th><th>tool_result_consumed bởi</th></tr></thead><tbody></tbody></table>
+<h2 style="font-size:14px">Timeline trace</h2>
+<table id="timeline"><thead><tr><th>actor</th><th>event</th><th>target / tool</th><th>decision</th></tr></thead><tbody></tbody></table>
+<div class="row">
+  <select id="reason">
+    <option>LOW_CONFIDENCE</option><option>REFUND_AMOUNT_CHECK</option>
+    <option>DATA_CONFLICT_REVIEW</option><option>WRONG_RESPONSIBLE_PARTY</option>
+  </select>
+  <button id="flag" disabled>Đánh dấu cần xem lại</button>
+  <span id="status"></span>
+</div>
+<script>
+"use strict";
+let nextId = 1, caseId = null;
+const pending = new Map();
+const $ = (id) => document.getElementById(id);
+
+function send(msg) { window.parent.postMessage(msg, "*"); }
+function request(method, params) {
+  const id = nextId++;
+  send({ jsonrpc: "2.0", id, method, params });
+  return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+}
+function notify(method, params) { send({ jsonrpc: "2.0", method, params }); }
+
+function cell(row, text) { const td = document.createElement("td"); td.textContent = text ?? ""; row.appendChild(td); return td; }
+function fill(tableId, rows) {
+  const body = $(tableId).querySelector("tbody");
+  body.replaceChildren();
+  for (const values of rows) {
+    const tr = document.createElement("tr");
+    values.forEach((v) => cell(tr, v));
+    body.appendChild(tr);
+  }
+}
+
+function render(data) {
+  caseId = data.case_id;
+  const a = data.assessment;
+  $("title").textContent = `${data.case_id} · ${a.primary_issue}`;
+  const summary = $("summary");
+  summary.replaceChildren();
+  const parties = data.responsible_parties.map((p) => p.party_type + (p.party_id ? `:${p.party_id}` : "")).join(", ") || "không";
+  for (const [text, cls] of [
+    [`status: ${a.case_status}`, ""], [`confidence: ${a.confidence}`, a.confidence < 0.5 ? "warn" : ""],
+    [`hoàn: ${data.refund_brl} BRL`, ""], [`trách nhiệm: ${parties}`, ""],
+    [`data_conflicts: ${data.data_conflicts.length}`, data.data_conflicts.length ? "warn" : ""],
+    [`ref không liên kết: ${data.unlinked_refs.length}`, data.unlinked_refs.length ? "warn" : ""],
+  ]) {
+    const span = document.createElement("span");
+    span.className = "badge " + cls;
+    span.textContent = text;
+    summary.appendChild(span);
+  }
+  fill("refund", data.refund_lines.map((l) => [l.reason_code, l.amount_brl, l.entity_id]));
+  fill("evidence", data.evidence.map((e) => [e.ref, e.linked ? e.consumed_by.join(", ") : "không liên kết"]));
+  fill("timeline", data.timeline.map((t) => [t.actor, t.event_type, t.target || t.tool_name || "", t.decision_code || ""]));
+  $("flag").disabled = false;
+}
+
+window.addEventListener("message", (event) => {
+  if (event.source !== window.parent) return;  // only the host may talk to this view
+  const msg = event.data;
+  if (!msg || msg.jsonrpc !== "2.0") return;
+  if (msg.id !== undefined && pending.has(msg.id)) {
+    const { resolve, reject } = pending.get(msg.id);
+    pending.delete(msg.id);
+    msg.error ? reject(msg.error) : resolve(msg.result);
+    return;
+  }
+  if (msg.method === "ui/notifications/tool-input") {
+    $("title").textContent = `Đang duyệt ${msg.params?.arguments?.case_id ?? ""}…`;
+  } else if (msg.method === "ui/notifications/tool-result") {
+    const result = msg.params;
+    if (result?.isError) { $("title").textContent = "Lỗi: " + (result.content?.[0]?.text ?? ""); return; }
+    if (result?.structuredContent) render(result.structuredContent);
+  }
+});
+
+$("flag").addEventListener("click", async () => {
+  $("status").textContent = "đang gửi…";
+  try {
+    const result = await request("tools/call", { name: "flag_case", arguments: { case_id: caseId, reason_code: $("reason").value } });
+    $("status").textContent = result?.content?.[0]?.text ?? "đã gửi";
+  } catch (err) {
+    $("status").textContent = "lỗi: " + (err?.message ?? err);
+  }
+});
+
+new ResizeObserver(() => notify("ui/notifications/size-changed", {
+  width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight,
+})).observe(document.body);
+
+request("ui/initialize", {
+  protocolVersion: "2026-01-26",
+  appInfo: { name: "case-review", version: "1.0.0" },
+  appCapabilities: {},
+}).then(() => notify("ui/notifications/initialized", {}));
+</script>
+</body>
+</html>
