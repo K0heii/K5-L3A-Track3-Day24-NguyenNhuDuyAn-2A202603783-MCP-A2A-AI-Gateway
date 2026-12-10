@@ -156,15 +156,15 @@ lấy từ lần chạy `final` (có trong `submission/submission.zip`).
 - Kết luận `unavailable_order_paid`, `action_required`, confidence 0,95, hoàn 245,66 BRL.
 - Phần **không chắc**: bên chịu trách nhiệm. Policy không nói ai chịu trách nhiệm khi hàng hết.
   Về nghiệp vụ có thể là seller (không giữ được tồn kho), nhưng `items: []` nên không có
-  `seller_id`, và gắn `seller` với `party_id = null` sẽ vi phạm kiểm tra nhất quán "bên seller phải
-  có trong evidence". Tôi chọn `platform` (bên giữ tiền và phải hoàn). Cùng lựa chọn này áp cho 9
+  `seller_id`, và gắn `seller` với `party_id = null` sẽ vi phạm invariant của verifier "bên seller phải
+  nằm trong `seller_ids`". Tôi chọn `platform` (bên giữ tiền và phải hoàn). Cùng lựa chọn này áp cho 9
   case `unavailable_order_paid` và 10 case `canceled_order_paid`, nên nếu đáp án là `seller` thì
   phần trách nhiệm của 19 case bị trừ. Tương tự, `refund_pending` tôi chọn `platform` và
   `no_action` kèm hành động `INFORM_CUSTOMER_REFUND_DATE`; `valid_split_payment` và
   `unsupported_claim` tôi để `responsible_parties` rỗng.
 - Sẽ sửa thế nào: hỏi thêm chính sách trách nhiệm (một topic policy riêng), hoặc gọi `get_seller`
-  khi có item; nếu scorer báo điểm semantic thấp ở nhóm này thì đổi sang `seller` cho các đơn có
-  item.
+  khi có item. Nếu điểm semantic công khai của scorer thấp bất thường so với các thành phần khác,
+  nhóm 19 case này là chỗ đầu tiên tôi sẽ đổi sang `seller` (cho đơn có item) rồi chạy lại.
 
 ## 4. Giới hạn
 
@@ -173,14 +173,14 @@ Bài là **mô phỏng**. Với mỗi phần, nêu một hệ quả cụ thể c
 | Phần mô phỏng | Hệ quả cho kết luận |
 |---|---|
 | Dữ liệu theo cấu trúc Olist, có tình huống được tiêm thêm | Mỗi case có đúng một tình huống sạch (100 case chia đều 9–10 case cho 11 loại), nên bộ luật tất định cho confidence 0,95 là hợp lý ở đây. Dữ liệu thật có thể chồng nhiều vấn đề trên một đơn (vừa trễ vừa thu thừa), khi đó luật "một `primary_issue`" của tôi sẽ bỏ sót vấn đề thứ hai. |
-| Lời khiếu nại sinh từ mẫu câu | Hai regex (`PAYMENT_HINT`, `DELIVERY_HINT`) đủ để định tuyến 100/100 case vì câu chỉ có khoảng 20 mẫu tiếng Anh. Tin nhắn thật (tiếng Bồ Đào Nha, nhiều ý, sai chính tả) sẽ làm định tuyến sai, cần LLM qua `llm_gateway.py` kèm rule fallback. |
+| Lời khiếu nại sinh từ mẫu câu | Hai regex (`PAYMENT_HINT`, `DELIVERY_HINT`) đủ để định tuyến 100/100 case vì 100 lời khiếu nại chỉ dùng 18 mẫu câu tiếng Anh (chỉ khác mã đơn, số tiền, số ngày). Tin nhắn thật (tiếng Bồ Đào Nha, nhiều ý, sai chính tả) sẽ làm định tuyến sai, cần LLM qua `llm_gateway.py` kèm rule fallback. |
 | Gateway chạy local, lỗi tiêm ngẫu nhiên theo `--fault-rate` | Lỗi là 503 độc lập, đều theo xác suất, nên công thức `p + p²` dự đoán đúng 22 retry ở `fault=0.05`. Lỗi thật thường đến theo cụm (một dịch vụ chết vài phút), khi đó 3 lần thử với tổng backoff ≈ 1,5 s sẽ hỏng hàng loạt case liên tiếp chứ không phải 2/100 như ở `fault=0.2`. |
 | Chấm bằng scorer so với đáp án có sẵn | Phần trách nhiệm, mã hành động và tên `field` của xung đột không có trong policy, tôi phải tự chọn (ví dụ `platform` ở mục 3.3), nên điểm semantic phụ thuộc vào việc lựa chọn đó trùng đáp án. Đáp án ẩn cũng không đánh giá được chất lượng trả lời khách như nhân viên chăm sóc khách hàng thật. |
 
 ## 5. Ghi nhận hỗ trợ
 
 - AI: Claude Code (model Claude Opus 5.5) để đọc repo, gợi ý viết khung
-  `workflow.py` theo đặc tả trong `docs/GUIDE.md`, soạn `ARCHITECTURE.md` và bản nháp báo cáo này.
+  `workflow.py` theo đặc tả trong `docs/GUIDE.md`, soạn `ARCHITECTURE.md`, bản nháp báo cáo này và code bonus trong `advanced/`.
   Tôi đã đọc lại, chạy và đối chiếu từng luật với `get_policy` và với số liệu trong
   `results/runs.csv`.
 - Tài liệu: `README.md`, `docs/GUIDE.md`, `docs/mock-server.md`, `docs/resilience.md`,
